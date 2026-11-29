@@ -611,7 +611,54 @@ class Filesystem
     {
         $this->settle(PathLanes::globRoot($pattern));
 
+        // glob() reads the real filesystem only: inside a phar it finds nothing, so a packaged
+        // app's own files (its migrations) are matched name by name instead.
+        if (str_starts_with($pattern, 'phar://')) {
+            return $this->globInPhar($pattern, $flags);
+        }
+
         return glob($pattern, $flags);
+    }
+
+    /**
+     * glob() for a pattern inside a phar: each segment with a wildcard is matched against the
+     * names of the directory before it. GLOB_ONLYDIR and GLOB_NOSORT are honored; the result
+     * is sorted otherwise, as glob() sorts.
+     *
+     * @return array<int, string>
+     */
+    private function globInPhar(string $pattern, int $flags): array
+    {
+        $segments = explode('/', substr($pattern, strlen('phar://')));
+        $paths = ['phar:/'];
+
+        foreach ($segments as $index => $segment) {
+            $last = $index === array_key_last($segments);
+            $matched = [];
+
+            foreach ($paths as $path) {
+                if (strpbrk($segment, '*?[') === false) {
+                    $matched[] = $path.'/'.$segment;
+
+                    continue;
+                }
+
+                foreach (is_dir($path) ? (scandir($path) ?: []) : [] as $name) {
+                    if ($name !== '.' && $name !== '..' && fnmatch($segment, $name, FNM_PERIOD)) {
+                        $matched[] = $path.'/'.$name;
+                    }
+                }
+            }
+
+            $paths = $last ? array_filter($matched, fn (string $path): bool => ($flags & GLOB_ONLYDIR) ? is_dir($path) : file_exists($path)) : $matched;
+        }
+
+        $paths = array_values($paths);
+        if (! ($flags & GLOB_NOSORT)) {
+            sort($paths);
+        }
+
+        return $paths;
     }
 
     /**
